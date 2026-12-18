@@ -12,6 +12,8 @@ PATS=(
   "/opt/ros/humble/lib/slam_toolbox/"
   "/opt/ros/humble/lib/gazebo_ros/"
   "cliff_demo/lib/cliff_demo/"
+  "hunav_ws/install/hunav_agent_manager/lib/"      # v10 H3 (12-04): 남은 HuNav 설정 · 행동 노드가 다음 회차의 사람 월드 생성에 섞였다
+  "hunav_ws/install/hunav_gazebo_wrapper/lib/"
 )
 for pat in "${PATS[@]}"; do pkill -f -- "$pat"; done
 sleep 1

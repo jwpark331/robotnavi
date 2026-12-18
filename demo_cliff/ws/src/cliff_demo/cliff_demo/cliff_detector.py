@@ -44,6 +44,7 @@ H_OBST = 0.08
 NEAR, FAR = 0.30, 3.0          # 이 거리 안의 바닥만 쓴다 (몸체·먼 바닥 제외)
 L_DROP, L_FLOOR, L_NAN, L_NAN_CAP = 0.9, -0.7, 0.35, 1.2
 L_LETHAL, L_CAUTION, L_MIN, L_MAX = 2.0, 0.7, -2.5, 3.5
+FLOOR_CONF = -2.0              # v10 16장: "확인한 바닥" 문턱 (바닥 −0.7 × 3번 = −2.1)
 
 
 def vmax(d, t_r, a):
@@ -70,7 +71,7 @@ class CliffDetector(Node):
         self.mode = self.declare_parameter("mode", "bayes").value
         self.artifacts = self.declare_parameter("artifacts", True).value
         self.res = self.declare_parameter("resolution", 0.1).value
-        self.inflate = self.declare_parameter("inflate", G.KEEPOUT_MARGIN).value
+        self.inflate = self.declare_parameter("inflate", G.MEMORY_INFLATE).value
         self.log_path = self.declare_parameter("log_path", "").value
         self.decim = self.declare_parameter("decimation", 2).value
         self.frame = self.declare_parameter("frame", "odom").value
@@ -153,6 +154,10 @@ class CliffDetector(Node):
         self.tfl = TransformListener(self.tf, self)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.pub = self.create_publisher(OccupancyGrid, "/cliff_filter_mask", qos)
+        # v10 16장 (12-05): ②r — "확인한 바닥" 격자를 낸다 (keepout_relax가 운영자 금지구역에서 이 칸만 푼다).
+        # 바닥 = 로그 오즈 ≤ FLOOR_CONF (바닥으로 3번 넘게 봄) 이고, 카메라가 본 낭떠러지에서 inflate(0.30 m) 밖
+        self.floor_pub = (self.create_publisher(OccupancyGrid, "/cliff_floor_conf", qos)
+                          if self.declare_parameter("publish_floor", False).value else None)
         self.create_subscription(CameraInfo, "/depth_cam/depth_cam/depth/camera_info", self.on_info, 1)
         self.create_subscription(Image, "/depth_cam/depth_cam/depth/image_raw", self.on_depth, 2)
         self.delay = float(self.declare_parameter("sense_delay", G.SENSE_DELAY).value)
@@ -496,6 +501,17 @@ class CliffDetector(Node):
         m.info.origin.orientation.w = 1.0
         m.data = val.ravel().tolist()
         self.pub.publish(m)
+        if self.floor_pub is not None:
+            near = np.zeros(self.lethal.shape, bool)
+            for i, j, v in self.offsets:                      # 낭떠러지(카메라 · IR) 둘레 0.30 m는 풀지 않는다
+                if v == 100:
+                    near |= np.roll(np.roll(self.lethal, i, 0), j, 1)
+            ok = self.seen_floor & (self.L <= FLOOR_CONF) & ~near
+            f = OccupancyGrid()
+            f.header = m.header
+            f.info = m.info
+            f.data = np.where(ok, 100, 0).astype(np.int8).ravel().tolist()
+            self.floor_pub.publish(f)
         if self.log and now - self.last_log > 0.5:
             self.last_log = now
             st = self.get_clock().now().nanoseconds * 1e-9

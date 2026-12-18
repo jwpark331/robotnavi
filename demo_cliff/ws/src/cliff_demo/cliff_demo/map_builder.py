@@ -15,6 +15,10 @@ from rclpy.node import Node
 from cliff_demo import geometry as G
 
 PATH = G.MAP_PATH   # (x, y, 도착 후 바라볼 방향 or None) — 월드마다 geometry에 있다
+if os.environ.get("CLIFF_MAP_PATH_JSON"):   # 12-02: v8 넓힌 월드(aws1)의 방까지 도는 경로 (make_world_aws가 쓴 json). 없으면 위와 같다
+    import json
+    with open(os.environ["CLIFF_MAP_PATH_JSON"]) as _f:
+        PATH = [tuple(p) for p in json.load(_f)]
 
 
 def yaw_of(q):
@@ -86,7 +90,7 @@ class Builder(Node):
         subprocess.run(["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", path,
                         "--ros-args", "-p", "use_sim_time:=true"], check=False)
         yml = path + ".yaml"
-        if os.path.exists(yml):
+        if os.path.exists(yml) and os.environ.get("CLIFF_ODOM_SOURCE", "0") != "1":   # 12-02: odom = Gazebo 실제 위치(매핑 전용)면 지도가 이미 world 좌표라 옮기지 않는다
             lines = open(yml).read().splitlines()
             out = []
             for ln in lines:

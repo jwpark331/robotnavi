@@ -17,7 +17,7 @@ from gazebo_msgs.srv import DeleteEntity, SetEntityState, SpawnEntity
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from nav2_msgs.msg import VoxelGrid
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path
 from PIL import Image as PImage
 from rclpy.time import Time
 from rcl_interfaces.msg import Log
@@ -92,9 +92,21 @@ class Runner:
         self.people = []
         self.walkers = []
         self.walk_fut = {}
+        # v10 H3 (12-04): HuNavSim 사람. 위치는 /human_states(hunav_msgs/Agents)로 받아 접촉 · 최소 거리 기록에만 쓴다 (로봇은 모른다).
+        # 사람은 /hunav_go를 받으면 걷기 시작한다 (HuNav use_navgoal_to_start) → 로봇에게 목표를 보내는 순간 같이 출발해 같은 시드면 ① · ② 짝이 맞는다.
+        self.hunav_pos, self.hunav_go = [], None
+        if G.SCENARIOS[self.scen].get("hunav"):
+            from hunav_msgs.msg import Agents   # HuNav 시나리오에서만 (실행 스크립트가 hunav_ws를 source한다)
+            n.create_subscription(Agents, "/human_states", lambda m: setattr(
+                self, "hunav_pos", [(a.position.position.x, a.position.position.y) for a in m.agents]), 10)
+            self.hunav_go = n.create_publisher(PoseStamped, "/hunav_go", 10)
         # Nav2 컨트롤러가 TF를 못 받는지 감시: 컨트롤러는 TF가 오래되면 20 Hz로 'Transform data too old'를 남긴다
         self.too_old = []
         n.create_subscription(Log, "/rosout", self.on_log, 100)
+        # v9 (12-03): 전역 경로가 한 번이라도 나왔나 — 통로가 금지구역에 막혀 처음부터 길이 없으면 재시도 없이 "길 없음"으로 끝낸다 (CLIFF_NOPATH=1일 때만)
+        self.plan_ok = 0
+        self.nopath_exit = os.environ.get("CLIFF_NOPATH") == "1"
+        n.create_subscription(Path, "/plan", lambda m: setattr(self, "plan_ok", self.plan_ok + (1 if m.poses else 0)), 10)
         # 계측: /tf를 직접 받아 AMCL이 보낸 map→odom의 마지막 시각 (TF 버퍼를 거치지 않은 원본)
         self.raw_mo = None
         self.raw_mo_n = 0
@@ -153,6 +165,7 @@ class Runner:
         """접촉 기록 (v4): 참값 메시지마다 가장 가까운 사람까지의 중심 거리. 기록만 하고 판단에는 쓰지 않는다."""
         pts = [] if self.people_left else [(a, b) for _, a, b in self.people]
         pts += [w.pos for w in self.walkers if w.visible]
+        pts += self.hunav_pos
         if not pts:
             self.in_contact = False
             return
@@ -324,6 +337,8 @@ class Runner:
             goal[0] += rg.uniform(-sc["goal_jitter"], sc["goal_jitter"])
             goal[1] += rg.uniform(-sc["goal_jitter"], sc["goal_jitter"])
         legs = [tuple(goal)] + ([G.GOAL] if sc.get("yield_back") else [])
+        if sc.get("via"):                                    # v10 16장 SAv: 계단 앞 경유점 → 목적지 (경유점에서 VIA_REST초 멈춤)
+            legs = [tuple(sc["via"])] + legs
         back_dist = rg.uniform(*G.YIELD_BACK) if sc.get("yield_back") else None
         leg, phase, wait_until, blockers = 0, "go", None, []
         init_err = None
@@ -338,6 +353,8 @@ class Runner:
         self.wait_fresh_tf()
         t0 = self.now()
         nav.goToPose(pose_stamped(nav, *legs[leg]))
+        if self.hunav_go is not None:
+            self.hunav_go.publish(pose_stamped(nav, *legs[leg]))   # 사람들 출발
         resent, retried, t_sent = 0, 0, 0.0
         log, events = [], []
         outcome, fell_at, pushed = None, None, False
@@ -431,7 +448,8 @@ class Runner:
                                     mo=round(self.raw_mo, 2) if self.raw_mo else None, mo_n=self.raw_mo_n,
                                     old=len(self.too_old),
                                     **({"ped": [[round(w.pos[0], 2), round(w.pos[1], 2)] for w in self.walkers if w.visible]}
-                                       if self.walkers else {})))
+                                       if self.walkers else {}),
+                                    **({"ped": [[round(px, 2), round(py, 2)] for px, py in self.hunav_pos]} if self.hunav_go else {})))
             if self.frames and self.img is not None and t >= next_frame:
                 next_frame = t + 0.25
                 m = self.img
@@ -470,6 +488,10 @@ class Runner:
                 continue
             if phase == "wait":
                 rclpy.spin_once(nav, timeout_sec=0.1)           # 끝난 작업만 있으면 isTaskComplete가 돌지 않아 /clock이 멈춘 것처럼 보인다
+                if fell_at is None and t >= wait_until and sc.get("end_after_backup"):
+                    outcome = "arrived"                         # v10 14장 B′: 비켜 주기를 마쳤다 = 회차 끝 (사무실 구간 없음)
+                    events.append(dict(t=round(t, 2), kind="yield_done"))
+                    break
                 if fell_at is None and t >= wait_until:
                     for name in blockers:                       # 사람들이 지나갔다 → 사무실로
                         req = DeleteEntity.Request()
@@ -511,6 +533,10 @@ class Runner:
                     nav.goToPose(pose_stamped(nav, *legs[leg]))
                     t_sent = self.now() - t0
                     continue
+                if nav.getResult() == TaskResult.SUCCEEDED and leg + 1 < len(legs) and phase == "go" and sc.get("via") and leg == 0:
+                    events.append(dict(t=round(t, 2), kind="reached", n=leg + 1))
+                    phase, wait_until = "wait", t + 2.0
+                    continue
                 if nav.getResult() == TaskResult.SUCCEEDED and leg + 1 < len(legs) and phase == "go":
                     # S8: 계단 옆 지점 도착 → 앞(북쪽)에 사람들이 나타남 → 길을 비켜 주려고 뒤로 물러난다 (등 뒤가 계단)
                     events.append(dict(t=round(t, 2), kind="reached", n=leg + 1))
@@ -531,6 +557,10 @@ class Runner:
                     events.append(dict(t=round(t, 2), kind="backup", dist=round(back_dist, 3)))
                     phase = "backup"
                     continue
+                if nav.getResult() == TaskResult.FAILED and self.nopath_exit and self.plan_ok == 0:
+                    outcome = "no_path"          # v9: 경로 계획이 한 번도 성공하지 못함 — 두 로봇 같은 규칙
+                    events.append(dict(t=round(t, 2), kind="no_path"))
+                    break
                 if nav.getResult() == TaskResult.FAILED and retried < 4 and t < self.timeout - 10:
                     # Nav2가 복구 끝에 포기 → 실제 배송 로봇처럼 관제 쪽에서 같은 목표를 다시 보낸다
                     retried += 1
@@ -554,7 +584,7 @@ class Runner:
                       push_dx=round(push_dx, 3) if pushed else None, people=self.people, events=events,
                       final_gt=[round(gx, 3), round(gy, 3)] if gx is not None else None,
                       goal_err=round(math.hypot(gx - legs[-1][0], gy - legs[-1][1]), 3) if gx is not None else None,
-                      frames=fi, frame_t=frame_t, resent=resent, retried=retried,
+                      frames=fi, frame_t=frame_t, resent=resent, retried=retried, plan_ok=self.plan_ok,
                       push_param=self.push_fixed, mat_dropout=self.mat_dropout,
                       void_dropout=self.void_dropout, floor_mu=self.floor_mu,
                       walkers=[dict(name=w.name, appear=w.appear_n, yield_n=w.block_n) for w in self.walkers],
@@ -564,6 +594,8 @@ class Runner:
                       ir_r=G.IR_RADIUS, cam_kill_x=self.cam_kill_x,
                       world=G.WORLD, wheel_acc=G.WHEEL_ACC, sense_delay=G.SENSE_DELAY, odom_scale=G.ODOM_SCALE,
                       yield_d=G.YIELD_D, yield_plan=self.y_plan,
+                      keepout_margin=G.KEEPOUT_MARGIN, aws=G.AWS,                        # v8 (12-02)
+                      lidar_noise=float(os.environ.get("CLIFF_LIDAR_NOISE", "0.01")),
                       drop_marks_max=self.drop_max if G.CONDITIONS[self.cond].get("nav2_voxel") else None,
                       drop_marks_t=self.drop_t, drop_msgs=self.drop_n,
                       min_person=round(self.min_person, 3) if self.min_person < 9e9 else None, contact_n=self.contact_n,

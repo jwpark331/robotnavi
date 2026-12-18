@@ -1,6 +1,8 @@
 <?xml version="1.0"?>
 <!-- 서빙로봇형 차동구동 로봇: 가운데 구동륜 2개 + 앞뒤 캐스터, 앞쪽 270° LiDAR, 기둥 위 하향 깊이카메라. 뒤쪽은 센서 없음. -->
 <robot name="servi" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- lidar_noise: v8(12-02) 2D 라이다 거리 잡음 σ [m]. sim.launch.py가 CLIFF_LIDAR_NOISE를 넘긴다. 기본 0.01 = v7까지와 같다 -->
+  <xacro:arg name="lidar_noise" default="0.01"/>
   <xacro:property name="wr" value="0.06"/>      <!-- 바퀴 반지름 -->
   <xacro:property name="ws" value="0.40"/>      <!-- 바퀴 간격 -->
   <xacro:property name="br" value="0.25"/>      <!-- 몸체 반지름 -->
@@ -62,7 +64,7 @@
         <scan><horizontal><samples>270</samples><resolution>1</resolution>
           <min_angle>-2.356</min_angle><max_angle>2.356</max_angle></horizontal></scan>
         <range><min>0.10</min><max>8.0</max><resolution>0.01</resolution></range>
-        <noise><type>gaussian</type><mean>0.0</mean><stddev>0.01</stddev></noise>
+        <noise><type>gaussian</type><mean>0.0</mean><stddev>$(arg lidar_noise)</stddev></noise>   <!-- v8: 라이다 거리 잡음 σ (기본 0.01 = v7까지, E1 = 0.03) -->
       </ray>
       <plugin name="lidar" filename="libgazebo_ros_ray_sensor.so">
         <ros><remapping>~/out:=scan</remapping></ros>
@@ -104,6 +106,8 @@
   <xacro:arg name="wheel_acc" default="3.0"/>
   <!-- odom_scale: v7 odom 배율 오차. 플러그인이 쓰는 바퀴 지름만 s배 (실제 바퀴는 그대로) → odom = 실제의 s배. 기본 1.0 -->
   <xacro:arg name="odom_scale" default="1.0"/>
+  <!-- odom_source: 12-02 v8 매핑 전용. 1 = Gazebo 실제 위치로 odom (매핑 때만, 지도 = 월드 좌표). 기본 0 = 바퀴 인코더 (실험은 항상 0) -->
+  <xacro:arg name="odom_source" default="0"/>
   <xacro:property name="odom_scale" value="$(arg odom_scale)"/>
   <xacro:property name="ir_r" value="$(arg ir_r)"/>
   <xacro:macro name="ir" params="name a r:=${ir_r}">
@@ -144,7 +148,7 @@
       <max_wheel_torque>20</max_wheel_torque><max_wheel_acceleration>$(arg wheel_acc)</max_wheel_acceleration>
       <publish_odom>true</publish_odom><publish_odom_tf>true</publish_odom_tf><publish_wheel_tf>false</publish_wheel_tf>
       <odometry_frame>odom</odometry_frame><robot_base_frame>base_footprint</robot_base_frame>
-      <odometry_source>0</odometry_source>  <!-- 0 = 바퀴 인코더 (밀려서 생긴 이동은 모른다) -->
+      <odometry_source>$(arg odom_source)</odometry_source>  <!-- 0 = 바퀴 인코더 (밀려서 생긴 이동은 모른다) -->
       <ros><remapping>cmd_vel:=cmd_vel_hw</remapping></ros>  <!-- 바퀴는 ir_guard를 거친 명령만 받는다 -->
     </plugin>
     <plugin name="joint_states" filename="libgazebo_ros_joint_state_publisher.so">

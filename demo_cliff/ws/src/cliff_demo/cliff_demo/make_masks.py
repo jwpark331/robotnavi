@@ -41,7 +41,7 @@ def make(maps_dir):
     for name, keys in (("keepout_AB", ("A", "B")), ("keepout_A", ("A",)), ("keepout_B", ("B",))):
         img = bytearray([254]) * (w * h)
         for k in keys:
-            x0, y0, x1, y1, _ = G.VOIDS[k]
+            x0, y0, x1, y1, _ = G.drawn_void(k)   # v10 H2: 잘못 그린 경우 δ만큼 옮긴 사각형
             for row in range(h):
                 y = oy + (h - 1 - row + 0.5) * res
                 if not (y0 - m <= y <= y1 + m):
@@ -59,6 +59,7 @@ def make(maps_dir):
 
 
 RING = 0.70   # 비용 띠 바깥 반경 — cliff_detector의 ring과 같은 값
+B0 = G.MEMORY_INFLATE   # 비용 띠 안쪽 경계 — 카메라 마스크와 같은 0.30 (v8: 금지구역 여유 폭과 따로 고정)
 
 
 def make_ring(maps_dir):
@@ -78,13 +79,13 @@ def make_ring(maps_dir):
                 x = ox + (col + 0.5) * res
                 v = 0
                 for k in keys:
-                    x0, y0, x1, y1, _ = G.VOIDS[k]
+                    x0, y0, x1, y1, _ = G.drawn_void(k)   # v10 H2: 잘못 그린 경우 δ만큼 옮긴 사각형
                     if x0 - m <= x <= x1 + m and y0 - m <= y <= y1 + m:
                         v = 100
                         break
                     d = math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1))
-                    if d <= RING:
-                        v = max(v, int(round(90 - 75 * (d - m) / (RING - m))))
+                    if d <= RING:   # v8(12-02): 띠는 여유 폭 m과 상관없이 가장자리 0.30–0.70 m 고정 (그 안쪽은 90). m = 0.30이면 예전과 같다
+                        v = max(v, int(round(90 - 75 * max(d - B0, 0.0) / (RING - B0))))
                 img[row * w + col] = v
         with open(os.path.join(maps_dir, G.MASK_PREFIX + name + "_ring.pgm"), "wb") as f:
             f.write(f"P5\n{w} {h}\n255\n".encode() + bytes(img))

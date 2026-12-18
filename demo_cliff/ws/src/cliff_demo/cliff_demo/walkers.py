@@ -44,6 +44,35 @@ WAYPOINTS = {
     "O1": (5.6, 8.0, 1), "O2": (4.4, 9.2, 1), "O3": (4.4, 7.9, 1),   # 사무실 안
 }
 
+# v8 (12-02): AWS 월드(CLIFF_AWS=1). 벽은 make_world_aws의 v8 벽, 가구 외곽에서도 WALL_CLEAR만큼 떨어진다.
+# 통행 지점은 SA 구간(복도 · 계단 A 앞 모퉁이 · 계단 옆 통로 · 가지 복도)과 여유 폭이 넓을 때 로봇이 돌아가는 길(탕비실 · 사무실).
+# D로 시작하는 지점은 문 · 좁은 통로라 서 있지 않고 지나가기만 한다 (12-02 사전 시험: 0.90 m 통로에 사람이 서서 로봇과 서로 기다리는 교착 → 통로 지점을 DP로). (make_world_aws를 import하면 G.WALLS도 v8 벽으로 바뀐다 — 실행 중 G.WALLS를 쓰는 곳은 여기뿐)
+_WALLS, _FURN = G.WALLS, []
+if G.AWS:
+    from cliff_demo import make_world_aws as _WA
+    _WALLS = _WA.WALLS_V8
+    _FURN = [_WA.footprint(n, x, y, yaw) for n, x, y, yaw, *_ in _WA.DECOR + _WA.ROOM_DECOR]
+    if G.WORLD == 2:
+        WAYPOINTS = {
+            "W0": (1.0, 2.9, 1), "W1": (2.6, 2.75, 1), "W2": (2.6, 3.4, 1),     # 복도 (y 2.0–4.0)
+            "W3": (4.2, 2.75, 1), "W4": (4.2, 3.4, 1), "W5": (5.8, 2.75, 1), "W6": (5.8, 3.4, 1),
+            "K0": (7.4, 2.75, 2), "K1": (8.0, 3.3, 3),                        # 계단 A 앞 (붐빔)
+            "DP": (8.33, 4.0, 1),                                              # 계단 옆 통로 (12-04: 12-03 밤 배치 = 탕비실 벽 모서리(7.85, 4.0) ~ 계단 모서리(8.8, 4.0)). D…라 서 있지 않고 지나가기만
+            "B0": (8.4, 5.6, 3), "B1": (8.5, 6.4, 1), "B2": (8.8, 6.9, 1), "B3": (8.4, 8.0, 2),   # 가지 복도
+            "D1": (7.0, 7.3, 1), "D2": (5.5, 4.0, 1),                        # 문: 서쪽 사무실 · 탕비실 (v9 12-03: 탕비실 → 사무실 문 D3는 벽으로 막혀 뺌)
+            "T1": (5.5, 5.0, 1), "O1": (5.5, 7.6, 1), "O2": (4.8, 8.9, 1), "O3": (6.2, 8.6, 1),   # 탕비실 · 서쪽 사무실 안 (소파 x 3.86–4.38 피함)
+        }
+    else:
+        WAYPOINTS = {
+            "W0": (1.0, 4.6, 1), "W1": (2.6, 3.8, 1), "W2": (2.6, 4.7, 1),     # 복도 (y 3.0–5.4)
+            "W3": (4.2, 3.8, 1), "W4": (4.2, 4.7, 1), "W5": (5.8, 3.8, 1), "W6": (5.8, 4.7, 1),
+            "K0": (7.0, 3.7, 2), "K1": (7.6, 4.0, 3),                         # 계단 A 앞 모퉁이 (붐빔)
+            "DP": (7.72, 5.4, 1),                                             # 계단 옆 통로 (12-04: 12-03 밤 배치 = 탕비실 벽 모서리(7.25, 5.4) ~ 계단 모서리(8.2, 5.4), 0.95 m). D…라 서 있지 않고 지나가기만
+            "B0": (7.75, 5.9, 3), "B1": (8.0, 6.8, 1), "B2": (8.4, 7.4, 1), "B3": (7.6, 8.6, 2),   # 가지 복도   # B1: 12-04 탕비실 벽(x 7.2)과 겹쳐 옮김
+            "D1": (6.6, 8.0, 1), "D2": (4.9, 5.4, 1),                        # 문: 사무실 동쪽 · 탕비실 (v9 12-03: 탕비실 → 사무실 문 D3는 벽으로 막혀 뺌)
+            "T1": (5.0, 6.3, 1), "O1": (5.6, 8.3, 1), "O2": (4.4, 9.2, 1), "O3": (4.4, 7.9, 1),   # 탕비실 · 사무실 안
+        }
+
 
 def _pt_seg(p, a, b):
     ax, ay = a
@@ -65,12 +94,14 @@ def _pt_void(p):
 
 def _clear(a, b):
     n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05))
-    walls = [(p, q) for line in G.WALLS for p, q in zip(line[:-1], line[1:])]
+    walls = [(p, q) for line in _WALLS for p, q in zip(line[:-1], line[1:])]
     for i in range(n + 1):
         p = (a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n)
         if _pt_void(p) < VOID_CLEAR:
             return False
         if any(_pt_seg(p, w0, w1) < WALL_CLEAR for w0, w1 in walls):
+            return False
+        if any(_WA._poly_point_dist(q, p) < WALL_CLEAR for q in _FURN):   # v8 AWS 월드: 가구 (기본 월드는 _FURN이 비어 있다)
             return False
     return True
 
@@ -197,7 +228,7 @@ class Walker:
             if not self.path:
                 wait = self.rng.uniform(*DWELL)       # 난수는 항상 뽑는다 (같은 시드끼리 순서가 어긋나지 않게)
                 near = robot is not None and math.hypot(nx - robot[0], ny - robot[1]) < NO_DWELL_R
-                self.dwell_until = t + (0.0 if self.node == "D0" or near else wait)
+                self.dwell_until = t + (0.0 if self.node.startswith("D") or near else wait)   # 문(D…)에서는 서지 않는다 (기본 월드의 문은 D0 하나)
 
 
 if __name__ == "__main__":

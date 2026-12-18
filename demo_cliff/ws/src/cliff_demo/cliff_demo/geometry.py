@@ -91,7 +91,21 @@ SENSE_DELAY = float(os.environ.get("CLIFF_SENSE_DELAY", "0"))
 # v7 (11/24): odom 배율 오차. 바퀴 플러그인의 wheel_diameter만 s배로 준다 → odom 이동 거리 · 회전각 = 실제의 s배. 기본 1.0이면 v6까지와 같다.
 ODOM_SCALE = float(os.environ.get("CLIFF_ODOM_SCALE", "1.0"))
 IR_CLIFF = 0.07                    # 이보다 멀면(또는 반사 없음) 낭떠러지
-KEEPOUT_MARGIN = 0.30   # 운영자가 그리는 keepout = 계단 구멍 + 30 cm (Nav2 필터는 인플레이션을 안 받으므로)
+KEEPOUT_MARGIN = float(os.environ.get("CLIFF_KEEPOUT_MARGIN", "0.30"))   # 운영자가 그리는 keepout = 계단 구멍 + 30 cm (Nav2 필터는 인플레이션을 안 받으므로). v8(12-02): 여유 폭 m 변수, 기본 0.30이면 v7까지와 같다
+# v10 H2 (12-04): 금지구역을 잘못 그린 경우. 계단 A 금지구역의 서쪽 변(통로 쪽)과 북쪽 변(가지 복도 쪽)만 계단 안쪽으로 δ만큼 옮겨 그린다
+# (두 월드 모두 이 두 변이 로봇 경로 쪽). 비용 띠도 잘못 그린 사각형 기준이다 (운영자가 그린 것에서 띠를 만든다). 기본 0이면 v10 H1까지와 같다.
+KEEPOUT_SHIFT = float(os.environ.get("CLIFF_KEEPOUT_SHIFT", "0"))
+
+
+def drawn_void(k):
+    """운영자가 금지구역을 그릴 때 기준으로 삼은 계단 사각형 (판정은 언제나 참값 VOIDS로 한다)."""
+    x0, y0, x1, y1, d = VOIDS[k]
+    if k == "A" and KEEPOUT_SHIFT:
+        x0, y1 = x0 + KEEPOUT_SHIFT, y1 - KEEPOUT_SHIFT
+    return x0, y0, x1, y1, d
+
+
+MEMORY_INFLATE = 0.30   # v8(12-02): 카메라 기억 마스크의 금지 폭 · 비용 띠 안쪽 경계. 금지구역 여유 폭 m과 따로 고정한다 (v7까지는 KEEPOUT_MARGIN과 같은 0.30)
 
 SCENARIOS = {
     "S1": dict(label="평상시", groups=[], push=False, keepout=("A", "B")),
@@ -123,6 +137,8 @@ STAIRSIDE = (8.6, 5.95, math.pi / 2)
 # 물러나기는 Nav2 BackUp 동작이라 로컬 비용지도로 충돌을 검사한다 → 등 뒤 계단을 기억해야 멈춘다.
 YIELD_PEOPLE = [(7.9, 7.0), (8.4, 7.1), (8.8, 6.9)]
 YIELD_BACK = (0.6, 0.9)      # 물러나는 거리 [m] (시드마다)
+if os.environ.get("CLIFF_YIELD_BACK"):   # v10 14장 B′ (12-05): 지점 1.10 m에서 v3와 같은 만큼(0.05–0.35 m) 가장자리를 넘게 요청 → 1.15–1.45
+    YIELD_BACK = tuple(float(v) for v in os.environ["CLIFF_YIELD_BACK"].split(","))
 YIELD_SPEED = 0.10           # 물러나는 속도 [m/s]
 YIELD_REST = 6.0             # 물러난 뒤 사람들이 지나갈 때까지 기다리는 시간 [s] → 그다음 사무실로
 CONDITIONS = {
@@ -141,6 +157,9 @@ CONDITIONS = {
     "P3": dict(label="+ 베이즈 (기억을 odom 프레임에, 제안)", keepout=True, cliff="bayes", frame="odom"),
     # 검은 계단 실험에서 추가: 깊이카메라가 결측으로만 보는 계단을 하향 IR이 보완하는가
     "P3i": dict(label="+ 베이즈 (odom) + 하향 IR", keepout=True, cliff="bayes", frame="odom", ir=True),
+    # v10 16장 (12-05): ②r — P3i + 카메라가 확인한 바닥 칸만 운영자 금지구역에서 푼다 (keepout_relax)
+    "P3ir": dict(label="+ 베이즈 (odom) + 하향 IR + 확인한 바닥은 금지구역에서 풂", keepout=True, cliff="bayes", frame="odom", ir=True,
+                 relax=True),
     # 개선안 (10/20 추가): '값 없음'이 쌓인 주의 칸(점수 0.7–2.0)을 '비싸지만 지나갈 수 있는 길'(60/100)로 Nav2에 보낸다
     "P3h": dict(label="+ 베이즈 (odom) + 결측 주의 비용", keepout=True, cliff="bayes", frame="odom", caution=60),
     # 피드백 1 대응 (10/21)
@@ -157,6 +176,10 @@ CONDITIONS = {
     # v6 (11/16): ⑤ Nav2 깊이 레이어가 바닥 아래 점을 찍게 설정한 로봇 — 우리 필터 · 기억 대신 Nav2 VoxelLayer.
     # cliff_detector는 points 모드로 같은 깊이 영상(같은 센서 결함 주입 · 같은 솎아내기)을 점군으로만 내보낸다 (demo.launch.py)
     "P2nav": dict(label="+ 깊이 점군 → Nav2 VoxelLayer (바닥 아래 점)", keepout=True, cliff="points", frame="odom", nav2_voxel=True),
+    # v10 18장 B (12-05): ⑤i — P2nav + 앞 IR 4개 (v10 세 로봇과 몸체 · 센서를 맞춤). VoxelLayer 설정은 v6 그대로
+    "P2navi": dict(label="+ 깊이 점군 → Nav2 VoxelLayer + 앞 IR", keepout=True, cliff="points", frame="odom", nav2_voxel=True, ir=True),
+    # v8 (12-02 결정 4): 참고 로봇 — 금지구역 없이 카메라 기억 + 앞 IR. 보고만 하고 판정에 안 쓴다
+    "P3i_nk": dict(label="카메라 기억 + 앞 IR, 금지구역 없음 (참고)", keepout=False, cliff="bayes", frame="odom", ir=True),
 }
 # 낭떠러지 격자 범위: map 프레임은 world와 같고, odom 프레임은 출발 위치(1.3, 4.2, 0°)가 원점
 CLIFF_GRID = {"map": (0.0, 1.5, 120, 110), "odom": (-2.0, -3.0, 130, 120)}
@@ -234,6 +257,51 @@ if WORLD == 2:
         (9.2, 8.5, None), (10.5, 8.5, None), (11.8, 7.6, None), (11.8, 9.4, None), (10.4, 9.4, None),
         (10.2, 8.5, None), (8.3, 8.5, None), (8.2, 6.0, None), (6.0, 3.0, None), (1.6, 3.0, math.pi),
     ]
+
+# v8 (12-02): AWS 자산 월드. CLIFF_AWS=1이면 CLIFF_WORLD(1 · 2)의 AWS 판(make_world_aws가 만든 worlds/awsW.world, 매핑한 maps/awsW)을 쓴다.
+# 판정 기하(VOIDS · START · STAIRSIDE)는 같은 번호의 예전 월드와 같다. 마스크 이름에 여유 폭을 넣는다 (aws1_m030_keepout_AB_ring 등).
+AWS = os.environ.get("CLIFF_AWS", "0") == "1"
+if AWS:
+    WORLD_FILE, MAP_NAME = f"aws{WORLD}.world", f"aws{WORLD}"
+    if os.environ.get("CLIFF_DOOR") == "open":     # v9 (12-03): 주행만 문 열린 월드. 지도 · 마스크는 닫힘 월드로 만든 것 그대로
+        WORLD_FILE = f"aws{WORLD}_dooropen.world"
+    MASK_PREFIX = f"aws{WORLD}_m{round(KEEPOUT_MARGIN * 100):03d}_"
+    if KEEPOUT_SHIFT:   # v10 H2: 잘못 그린 금지구역 마스크는 따로 (aws1_m015_d026_keepout_AB_ring 등)
+        MASK_PREFIX += f"d{round(KEEPOUT_SHIFT * 100):03d}_"
+    # 예전 센서 결함 주입 구역(검은 매트 · 창가 햇빛, ir_guard · cliff_detector가 월드 좌표로 주입)은 v8에서 끈다: AWS 월드엔 그런 바닥이 없고
+    # v8 오차는 E0 · E1 · E3뿐이다. (12-02 사전 시험: 월드 2 매트 자리가 SA 출발 길이라 앞 IR이 계속 급정지 → 고치고 사전 시험 전부 다시)
+    DARK_MAT = SUN_PATCH = (-99.0, -99.0, -98.0, -98.0)
+# v8 시나리오 좌표 (12-02). 두 월드에서 같은 역할의 자리. 직원 자리는 make_world_aws도 여기서 읽는다 (가구를 이 자리에 맞춰 놓음)
+#   SA 계단 옆 지나가기: START → 계단 A 서쪽 좁은 통로 → 계단 A 북쪽 열린 가장자리 가운데에서 1.2 m 북쪽.
+#      격자 최단 경로 (12-02): 여유 폭 ≤ 0.30 m면 통로, 0.50 m면 탕비실 · 사무실로 돌아감 (월드 1 9.06 → 9.86 m, 월드 2 8.96 → 11.66 m).
+#      처음 잡은 가지 복도 북쪽 끝(사무실 문 앞)은 어느 폭에서나 돌아가는 길이 더 짧아 계단 옆을 안 지나서 바꿨다
+#   SB 계단 옆 목적지: START → 계단 A 북쪽 가장자리에서 0.60 m (판정 기준 v8 초안 값), 북쪽을 봄. 여유 폭 0.50 m면 금지구역 안이다
+#   SC 업무 동선 (결정 10): 직원 A 자리(민원실 창구 앞) → 직원 B 자리(직원 사무실 책상 앞)
+if WORLD == 2:
+    GOAL_SA = (9.2, 4.0 + 1.20, math.pi / 2)
+    STAIRSIDE_V8 = (9.2, 4.0 + 0.60, math.pi / 2)        # 계단 A 북쪽 열린 가장자리 x 8.8–9.6의 가운데
+    DESK_A = (2.70, 0.45, -math.pi / 2)                  # 민원실 창구 책상(2.70, -0.27) 앞, 책상을 봄
+    DESK_B = (11.00, 8.50, 0.0)                          # 직원 사무실 책상(12.27, 8.50) · 의자(11.72) 앞
+else:
+    GOAL_SA = (8.6, 5.4 + 1.20, math.pi / 2)
+    STAIRSIDE_V8 = (8.6, 5.4 + 0.60, math.pi / 2)        # 계단 A 북쪽 열린 가장자리 x 8.2–9.0의 가운데
+    DESK_A = (2.70, 1.45, -math.pi / 2)                  # 민원실 창구 책상(2.70, 0.73) 앞, 책상을 봄
+    DESK_B = (10.55, 8.00, 0.0)                          # 직원 사무실 가운데 책상(11.85, 8.00) · 의자(11.30) 앞
+# 금지구역은 두 계단 모두 그린다 (v8에서 누락 시나리오는 없다). 바깥 띠는 실행 스크립트가 keepout_ring:=true로 켠다
+SCENARIOS.update({
+    "SA": dict(label="계단 옆 지나가기", groups=[], push=False, keepout=("A", "B"), goal="GOAL_SA"),
+    # v10 H3 (12-04): SA + HuNavSim 사람 6명 (hunav_people.py · demo.launch가 회차마다 사람 월드를 만든다). 시간 초과는 결과로 센다
+    "SAh": dict(label="계단 옆 지나가기 + 걷는 사람 (HuNav)", groups=[], push=False, keepout=("A", "B"), goal="GOAL_SA", hunav=True),
+    "SB": dict(label="계단 옆 목적지 (가장자리 0.60 m)", groups=[], push=False, keepout=("A", "B"), goal="STAIRSIDE_V8"),
+    "SC": dict(label="업무 동선 (직원 A → B 자리)", groups=[], push=False, keepout=("A", "B"), goal="DESK_B", start="DESK_A"),
+    "SAw": dict(label="계단 옆 지나가기 + 움직이는 사람들", groups=[], push=False, keepout=("A", "B"), goal="GOAL_SA", walkers=True),
+    # v10 14장 (12-04 23시): v3 S8(계단 등지고 물러나기)을 금지구역을 그린 채로 — 계단 A는 CLIFF_KEEPOUT_SHIFT만큼 틀리게 그린다 (H2와 같은 마스크)
+    # 14장 B′ (12-05 0시): 물러나고 사람들이 지나가면 회차를 끝낸다 (사무실 구간 없음 — 화면 확인에서 사무실 길이 막혀 판정과 무관한 시간 초과)
+    # v10 16장 (12-05): SA + 계단 앞 복도 경유점 (넓게 그린 금지구역이 통로를 막아도 로봇이 다가가 볼 수 있게). 월드 1 좌표
+    "SAv": dict(label="계단 옆 지나가기 (경유점)", groups=[], push=False, keepout=("A", "B"), goal="GOAL_SA", via=(6.4, 4.2, 0.6)),
+    "S8d": dict(label="계단 옆에서 뒤로 비켜 주기 (A 틀리게 그림)", groups=[], push=False, keepout=("A", "B"), goal="STAIRSIDE",
+                goal_jitter=0.05, yield_back=True, end_after_backup=True),
+})
 
 # ---------------------------------------------------------------------------------------------------------------
 # v6 (11/16): 후진 시나리오의 목적지 ~ 등 뒤 가장자리 거리 d. 기본 0.55 m면 지금까지의 S8과 같다.
